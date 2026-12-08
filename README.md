@@ -19,32 +19,27 @@ weight value
 ...
 ```
 
-## Method
+## Method (v2 — LP core reduction + SWAR-on-core)
 
-Per case, the solver picks the cheapest exact method for the bound that
-case meets (every case meets at least one, per the bounty rules):
+Per case, the solver first drops unusable items (weight > W) and zero-value
+items, then:
 
 - **Everything fits** — answer is the sum of values, O(n).
-- **n × W ≤ 2,000,000** — SWAR packed-field DP over capacities.
-- **n × Σvalue ≤ 2,000,000** — SWAR packed-field DP over values.
-- **n ≤ 30** — meet in the middle (Pareto-pruned halves + binary search).
-- Otherwise — Pareto-frontier DP (safety net).
+- **LP core reduction** — items sorted by density (value/weight) descending;
+  one pass computes the fractional-LP bound and a greedy incumbent;
+  gap = ceil(LP) − greedy, λ = density of the critical item. An item is
+  fixed IN when v − λ·w > gap + 1, fixed OUT when −(v − λ·w) > gap + 1
+  (the +1 is a float-safety epsilon); the rest form the core, typically
+  ~11 items out of ~101. Answer = base value + core optimum.
+- **Core solver** — SWAR packed-field DP over the residual capacity (or the
+  value-DP dual, or meet-in-the-middle for tiny cores with huge capacities),
+  whichever has the smallest packed integer. Safety net: Pareto frontier.
 
 The core is the **SWAR packed-field DP**: the whole DP array lives in one
 Python big-int, one lane per capacity (or value). A lane is B value bits
-plus one guard bit on top, so a single big-int shift / add / subtract
-updates every lane at once in C. The lane-wise max uses the guard-bit
-trick — with guards set in the minuend, `(dp | G) - c` never borrows
-across lanes, so each lane's guard bit says exactly whether `dp` wins
-that lane. No per-cell Python loop, no sleep, no timing tricks; fully
-deterministic, two runs write byte-identical output.
-
-## Local gate (measured 8 Dec 2026, this machine)
-
-- 4/4 public examples correct, byte-identical to the kit references.
-- Deterministic: 2 runs over the same input write identical bytes.
-- Dev CPU (4 public examples, `time.process_time()`): ~20 ms total,
-  dominated by `p1-practice` (20 cases × ~100 items) at ~19 ms.
-- Synthetic hidden suite (f01–f10 shapes from the rules) + cross-check
-  vs Pareto/brute-force reference: 100% correct.
-- Repo < 1 MiB, stdlib only, no compiled/binary/generated files.
+plus one guard bit on top, storing value+1 (0 = unreachable), so a single
+big-int shift / add / subtract updates every lane at once in C. The
+lane-wise max uses the guard-bit trick — with guards set in the minuend,
+`(dp | G) - c` never borrows across lanes, so each lane's guard bit says
+exactly whether `dp` wins that lane. No per-cell Python loop, no sleep, no
+timing tricks; fully deterministic, two runs write byte-identical output.
